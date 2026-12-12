@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import socket
-import sys
 from typing import cast
 
 import anyio
@@ -11,7 +10,7 @@ import anyio.abc
 import pytest
 
 from anycorn import datagram
-from anycorn.datagram import _AnyioDatagramSocket, _AsyncioDatagramSocket, wrap_datagram_socket
+from anycorn.datagram import DatagramSocket, wrap_datagram_socket
 
 
 def _bound_socket() -> socket.socket:
@@ -22,40 +21,24 @@ def _bound_socket() -> socket.socket:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("anyio_backend", ["asyncio"])
-async def test_asyncio_socket_releases_socket() -> None:
-    """The Windows implementation must neither leak its socket nor hang after a send.
+async def test_socket_releases_socket() -> None:
+    """Closing must neither leak the socket nor hang after a send.
 
-    Only reached on Windows in production, so exercise it everywhere: on the proactor
-    loop `transport.close()` alone leaves the socket open whilst a write is in flight.
+    anyio before 4.16.0 hung here on the Windows proactor loop, as its aclose() waited
+    for a connection_lost() that never came whilst a write was in flight.
     """
-    sock = await _AsyncioDatagramSocket.connect("127.0.0.1", 9125)
+    sock = await DatagramSocket.connect("127.0.0.1", 9125)
     await sock.send(b"anycorn.test:1|c")
     await sock.aclose()
     assert sock.socket.fileno() == -1
 
 
 @pytest.mark.anyio
-async def test_anyio_socket_releases_socket(anyio_backend_name: str) -> None:
-    """The implementation used on every platform other than Windows."""
-    if sys.platform == "win32" and anyio_backend_name == "asyncio":
-        # This is the combination the datagram module avoids: anyio's aclose() waits for
-        # a connection_lost() the proactor loop never delivers, so it would hang here
-        pytest.skip("anyio's UDP aclose() hangs on the proactor event loop")
-
-    sock = await _AnyioDatagramSocket.connect("127.0.0.1", 9125)
-    await sock.send(b"anycorn.test:1|c")
-    await sock.aclose()
-    assert sock.socket.fileno() == -1
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("anyio_backend", ["asyncio"])
-async def test_asyncio_socket_roundtrip() -> None:
+async def test_socket_roundtrip() -> None:
     """Datagrams sent to an adopted socket come back out of receive()."""
-    server = await _AsyncioDatagramSocket.from_socket(_bound_socket())
+    server = await DatagramSocket.from_socket(_bound_socket())
     host, port = server.socket.getsockname()
-    client = await _AsyncioDatagramSocket.connect(host, port)
+    client = await DatagramSocket.connect(host, port)
 
     await client.send(b"ping")
     data, address = await server.receive()
@@ -74,7 +57,7 @@ class _ScriptedAnyioSocket:
 
     Each scripted item is either a datagram to return or an exception to raise, which
     lets a Windows ICMP reset be reproduced on any platform without a real peer. The
-    raw socket _AnyioDatagramSocket reads via extra() is never touched by these tests,
+    raw socket DatagramSocket reads via extra() is never touched by these tests,
     so a sentinel stands in for it rather than a real fd that would leak.
     """
 
@@ -91,9 +74,9 @@ class _ScriptedAnyioSocket:
         return item
 
 
-def _anyio_socket_reading(script: list) -> _AnyioDatagramSocket:
-    """Wrap a scripted receive() in an _AnyioDatagramSocket, standing in for the real one."""
-    return _AnyioDatagramSocket(cast("anyio.abc.UDPSocket", _ScriptedAnyioSocket(script)))
+def _anyio_socket_reading(script: list) -> DatagramSocket:
+    """Wrap a scripted receive() in an DatagramSocket, standing in for the real one."""
+    return DatagramSocket(cast("anyio.abc.UDPSocket", _ScriptedAnyioSocket(script)))
 
 
 def _connection_reset() -> anyio.BrokenResourceError:
@@ -145,11 +128,8 @@ async def test_anyio_receive_reraises_other_broken_resource(
 
 
 @pytest.mark.anyio
-async def test_wrap_datagram_socket_takes_ownership(anyio_backend_name: str) -> None:
-    """Whichever implementation is chosen, closing it closes the adopted socket."""
-    if sys.platform == "win32" and anyio_backend_name == "asyncio":
-        pytest.skip("anyio's UDP aclose() hangs on the proactor event loop")
-
+async def test_wrap_datagram_socket_takes_ownership() -> None:
+    """Closing the wrapper closes the adopted socket."""
     raw = _bound_socket()
     sock = await wrap_datagram_socket(raw)
     assert sock.socket.fileno() == raw.fileno()
