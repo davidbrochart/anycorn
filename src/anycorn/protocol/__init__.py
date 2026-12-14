@@ -27,7 +27,7 @@ class ProtocolWrapper:
         task_group: TaskGroup,
         state: ConnectionState,
         client: tuple[str, int] | None,
-        server: tuple[str, int] | None,
+        server: tuple[str, int | None] | None,
         send: Callable[[Event], Awaitable[None]],
         tls: TLSExtension | None,
         alpn_protocol: str | None = None,

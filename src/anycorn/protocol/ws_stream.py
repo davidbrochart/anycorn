@@ -210,7 +210,7 @@ class WSStream:
         context: WorkerContext,
         task_group: TaskGroup,
         client: tuple[str, int] | None,
-        server: tuple[str, int] | None,
+        server: tuple[str, int | None] | None,
         send: Callable[[Event], Awaitable[None]],
         stream_id: int,
         tls: TLSExtension | None,

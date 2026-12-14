@@ -18,7 +18,7 @@ from .protocol import ProtocolWrapper
 from .sendfile import have_sendfile, read_file_chunks, sendfile
 from .task_group import TaskGroup
 from .typing import AppWrapper, ConnectionState, LifespanState
-from .utils import build_tls_extension, parse_socket_addr
+from .utils import build_tls_extension, get_server_addr, parse_socket_addr
 from .worker_context import AnyioSingleTask, WorkerContext
 
 if TYPE_CHECKING:
@@ -72,7 +72,7 @@ class TCPServer:
         try:
             socket = self.stream.extra(anyio.abc.SocketAttribute.raw_socket)  # noqa: S610
             client = parse_socket_addr(socket.family, socket.getpeername())
-            server = parse_socket_addr(socket.family, socket.getsockname())
+            server = get_server_addr(socket)
             # Real zero-copy send needs a socket the kernel can put the file bytes on
             # directly: a plaintext socket, or a TLS one the kernel encrypts itself (kTLS).
             # Userspace TLS encrypts in Python, so the body is read and sent through the
