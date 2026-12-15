@@ -1,31 +1,7 @@
-"""Integration test for worker_serve's SIGINT/SIGTERM fallback.
+"""Test graceful shutdown on both backends when no shutdown trigger is supplied.
 
-hypercorn's asyncio backend installs a fallback SIGINT/SIGTERM/SIGBREAK handler
-inside worker_serve whenever the caller doesn't supply a shutdown_trigger, so
-that anycorn.serve(app, config) and single-worker (--workers 0) invocations
-still shut down gracefully - respecting graceful_timeout, same as every other
-shutdown source - on Ctrl-C or SIGTERM, without the caller doing anything.
-Without it, SIGTERM has no handling at all (Python's default disposition just
-kills the process), and SIGINT falls back to a raw KeyboardInterrupt instead
-of a graceful shutdown.
-
-anycorn ported this for its asyncio backend only, matching hypercorn's own
-asymmetry: hypercorn's trio backend has no equivalent fallback at all, relying
-solely on trio's built-in SIGINT-to-cancellation behaviour with no SIGTERM
-handling whatsoever. This test drives both backends through a real subprocess
-and asserts that asymmetry directly, rather than only checking the asyncio side.
-
-This only engages for --workers 0: with workers >= 1 (the default), the
-multiprocess supervisor in run.py already handles SIGINT/SIGTERM itself and
-passes each worker a real shutdown_trigger derived from a shared
-multiprocessing.Event, so worker_serve never sees shutdown_trigger=None there.
-
-test_workers_0_sigterm_shutdown covers POSIX; it's skipped on Windows because
-Popen.send_signal(SIGTERM) maps straight to TerminateProcess there, bypassing
-any handler. test_workers_0_ctrl_break_shutdown is the Windows-only analogue,
-using CTRL_BREAK_EVENT/SIGBREAK - the one console signal Windows lets you
-target at just the child process (see its docstring for why SIGINT itself
-can't be tested this way, and why it spawns the child differently).
+With --workers 0, worker_serve handles signals directly. With one or more
+workers, the supervisor handles signals and supplies a shutdown trigger.
 """
 
 from __future__ import annotations
@@ -73,23 +49,21 @@ async def _wait_until_ready(base_url: str) -> None:
     reason="Popen.send_signal(SIGTERM) maps directly to TerminateProcess() on "
     "Windows - it isn't real signal delivery, so no handler can intercept it.",
 )
-async def test_workers_0_sigterm_shutdown(anyio_backend_name: str, free_tcp_port: int) -> None:
-    """SIGTERM to a --workers 0 process is only handled gracefully on asyncio."""
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+async def test_workers_0_signal_shutdown(
+    anyio_backend_name: str, free_tcp_port: int, signum: signal.Signals
+) -> None:
+    """Both SIGINT and SIGTERM trigger graceful shutdown."""
     args = [APP_PATH, "--bind", f"127.0.0.1:{free_tcp_port}", "--workers", "0"]
     async with anycorn_subprocess(args, anyio_backend_name=anyio_backend_name) as process:
         await _wait_until_ready(f"http://127.0.0.1:{free_tcp_port}")
 
-        process.send_signal(signal.SIGTERM)
+        process.send_signal(signum)
 
         with anyio.fail_after(10):
             returncode = await process.wait()
 
-        if anyio_backend_name == "asyncio":
-            assert returncode == 0
-        else:
-            # hypercorn's own trio backend has no fallback either - SIGTERM's
-            # default disposition just kills the process outright
-            assert returncode != 0
+        assert returncode == 0
 
 
 def _wait_bounded(process: subprocess.Popen[bytes], timeout: float) -> int:
@@ -151,7 +125,7 @@ async def test_workers_0_ctrl_break_shutdown(anyio_backend_name: str, free_tcp_p
     "every process sharing this console" - including the test runner itself.
     CTRL_BREAK_EVENT is the one console signal that *can* be targeted at just
     the child, via CREATE_NEW_PROCESS_GROUP, and Python maps it to SIGBREAK -
-    which is in anycorn's asyncio fallback list alongside SIGINT and SIGTERM.
+    which is in Anycorn's default signal list alongside SIGINT and SIGTERM.
     """
     args = [APP_PATH, "--bind", f"127.0.0.1:{free_tcp_port}", "--workers", "0"]
     async with _new_process_group_subprocess(
@@ -163,9 +137,4 @@ async def test_workers_0_ctrl_break_shutdown(anyio_backend_name: str, free_tcp_p
 
         returncode = await anyio.to_thread.run_sync(_wait_bounded, process, 10)
 
-        if anyio_backend_name == "asyncio":
-            assert returncode == 0
-        else:
-            # trio's Ctrl-C protection is specific to SIGINT; it has no SIGBREAK
-            # handling, so this falls back to Windows' default disposition
-            assert returncode != 0
+        assert returncode == 0
