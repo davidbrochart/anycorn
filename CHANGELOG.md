@@ -1,5 +1,14 @@
 # Version history
 
+## 0.20.2
+
+- Report the Unix socket path as `(path, None)` in `scope["server"]` for HTTP
+  and WebSocket connections. HTTP scopes now advertise ASGI HTTP spec version 2.2.
+- Close newly created sockets if listener setup fails, preserving file descriptors
+  supplied by the caller through `fd://`.
+- Require AnyIO 4.16.0 or later and use its UDP implementation on asyncio now
+  that it handles the Windows receive hang.
+
 ## 0.20.1
 
 - Drain in-flight requests until `graceful_timeout` on shutdown.
