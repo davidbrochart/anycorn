@@ -38,7 +38,6 @@ dependencies = [
     "hpack",
     "anyio >=4.16.0,<5.0",
     "priority",
-    "sniffio >=1.1,<2.0",
     "tomli; python_version<'3.11'",
     "typing_extensions; python_version<'3.11'",
     "wsproto >=0.14.0",

@@ -13,6 +13,8 @@ from unittest.mock import AsyncMock
 
 import anyio
 import anyio.abc
+import anyio.to_thread
+import httpx2
 import pytest
 
 import anycorn.run
@@ -61,6 +63,25 @@ class _FakeSignalModule:
 
     def signal(self, signalnum: int, handler: Callable) -> None:
         self.calls.append((signalnum, handler))
+
+
+@pytest.mark.anyio
+async def test_serve_in_background_thread(anyio_backend_name: str) -> None:
+    """Serving without a shutdown trigger must work outside the main thread."""
+
+    async def serve_and_request() -> None:
+        config = Config()
+        config.bind = ["127.0.0.1:0"]
+        async with anyio.create_task_group() as tg:
+            binds = await tg.start(anycorn.serve, app, config)
+            async with httpx2.AsyncClient() as client:
+                response = await client.get(binds[0])
+                assert response.is_success
+            tg.cancel_scope.cancel()
+
+    await anyio.to_thread.run_sync(
+        partial(anyio.run, serve_and_request, backend=anyio_backend_name)
+    )
 
 
 @pytest.mark.anyio
