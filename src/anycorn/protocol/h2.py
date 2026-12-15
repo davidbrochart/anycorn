@@ -116,7 +116,7 @@ class H2Protocol:
         task_group: TaskGroup,
         connection_state: ConnectionState,
         client: tuple[str, int] | None,
-        server: tuple[str, int] | None,
+        server: tuple[str, int | None] | None,
         send: Callable[[Event], Awaitable[None]],
         tls: TLSExtension | None,
         *,

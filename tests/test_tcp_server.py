@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import errno
+import socket
 from typing import TYPE_CHECKING, Any
 
 import anyio
 import h11
 import pytest
+import wsproto
+import wsproto.events
 
 from anycorn.app_wrappers import ASGIWrapper
 from anycorn.config import Config
@@ -18,8 +21,11 @@ from .helpers import SANITY_BODY, MemorySocketStream, memory_socket_stream_pair,
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
+    from pathlib import Path
 
     from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
+
+    from anycorn.typing import ASGIReceiveCallable, ASGISendCallable, Scope
 
 
 class _UnreachableOnCloseStream(MemorySocketStream):
@@ -108,3 +114,41 @@ async def test_a_connection_whose_close_fails_does_not_crash_the_server() -> Non
     # The request was served, and the failing teardown did not take run() down with it
     assert statuses == [200]
     assert server_stream.aclose_called
+
+
+@pytest.mark.anyio
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="Requires Unix sockets")
+@pytest.mark.parametrize("protocol", ["http", "websocket"])
+async def test_unix_socket_scope(
+    protocol: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Keep the socket name short even when the temporary directory has a long path.
+    monkeypatch.chdir(tmp_path)
+    path = "anycorn.sock"
+    addresses = []
+
+    async def app(scope: Scope, _receive: ASGIReceiveCallable, send: ASGISendCallable) -> None:
+        assert scope["type"] != "lifespan"
+        addresses.append((scope["type"], scope["server"], scope["client"]))
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1000, "reason": ""})
+        else:
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    async with (
+        await anyio.create_unix_listener(path) as listener,
+        await anyio.connect_unix(path) as client,
+    ):
+        stream = await listener.accept()
+        server = TCPServer(ASGIWrapper(app), Config(), WorkerContext(None), {}, stream)
+        request = b"GET / HTTP/1.1\r\nHost: anycorn\r\nConnection: close\r\n\r\n"
+        if protocol == "websocket":
+            ws = wsproto.WSConnection(wsproto.ConnectionType.CLIENT)
+            request = ws.send(wsproto.events.Request(host="anycorn", target="/"))
+
+        with anyio.fail_after(5):
+            await client.send(request)
+            await server.run()
+
+    assert addresses == [(protocol, (path, None), None)]

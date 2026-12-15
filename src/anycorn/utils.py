@@ -507,6 +507,16 @@ def parse_socket_addr(family: int, address: tuple) -> tuple[str, int] | None:
     return None
 
 
+def get_server_addr(sock: socket.socket) -> tuple[str, int | None] | None:
+    """Return the ASGI server address, including the path of a Unix listener."""
+    address = sock.getsockname()
+    if hasattr(socket, "AF_UNIX") and sock.family == socket.AF_UNIX:
+        # Abstract Unix addresses are bytes. Unnamed sockets have no path.
+        return (os.fsdecode(address), None) if address else None
+
+    return parse_socket_addr(sock.family, address)
+
+
 def repr_socket_addr(family: int, address: tuple) -> str:
     """Return a human-readable string representation of a socket address."""
     if family == socket.AF_INET:

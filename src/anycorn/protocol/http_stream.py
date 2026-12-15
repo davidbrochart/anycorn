@@ -80,7 +80,7 @@ class HTTPStream:
         context: WorkerContext,
         task_group: TaskGroup,
         client: tuple[str, int] | None,
-        server: tuple[str, int] | None,
+        server: tuple[str, int | None] | None,
         send: Callable[[Event], Awaitable[None]],
         stream_id: int,
         tls: TLSExtension | None,
@@ -159,7 +159,7 @@ class HTTPStream:
             self.scope = HTTPScope(
                 type="http",
                 http_version=event.http_version,
-                asgi={"spec_version": "2.1", "version": "3.0"},
+                asgi={"spec_version": "2.2", "version": "3.0"},
                 method=event.method,
                 scheme=self.scheme,
                 path=decoded_path,
