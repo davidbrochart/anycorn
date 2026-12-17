@@ -57,6 +57,7 @@ jobs:
           - '3.12'
           - '3.13'
           - '3.14'
+          - '3.15'
 
     steps:
       - uses: actions/checkout@v7
@@ -77,8 +78,8 @@ jobs:
         # Use the setup-python interpreter (not a uv-managed download), so its OpenSSL is the
         # one under test. ssl.OP_ENABLE_KTLS is exposed on CPython 3.12+, so kTLS is required
         # there (and only on Linux): ANYCORN_REQUIRE_KTLS makes tests/e2e/test_ktls_real.py
-        # fail - not skip - if kTLS does not actually activate, verifying it on 3.12, 3.13
-        # and 3.14 and catching an interpreter whose OpenSSL lacks kTLS.
+        # fail - not skip - if kTLS does not actually activate, verifying it on 3.12 and
+        # later and catching an interpreter whose OpenSSL lacks kTLS.
         env:
           UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
           ANYCORN_REQUIRE_KTLS: ${{ (runner.os == 'Linux' && matrix.python-version != '3.10' && matrix.python-version != '3.11') && '1' || '' }}
