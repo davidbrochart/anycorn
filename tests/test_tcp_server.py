@@ -171,6 +171,10 @@ async def test_early_response_with_full_queue() -> None:
         await send({"type": "http.response.start", "status": 204, "headers": []})
         await send({"type": "http.response.body", "body": b"", "more_body": False})
         received.extend([await receive(), await receive()])
+        with anyio.CancelScope() as scope:
+            scope.cancel()
+            await receive()
+        assert scope.cancelled_caught
         finished.set()
 
     async with serve_in_memory(app, config) as client:

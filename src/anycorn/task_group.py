@@ -40,15 +40,23 @@ def _receive_without_leading_checkpoint(
     never learns the client has gone. Return a buffered event synchronously, and only
     checkpoint - as a normal receive would - when there is nothing to hand over.
     """
+    disconnected = False
 
     async def receive() -> ASGIReceiveEvent:
+        nonlocal disconnected
         try:
             try:
                 return channel.receive_nowait()
             except anyio.WouldBlock:
                 return await channel.receive()
         except anyio.EndOfStream:
-            return {"type": "http.disconnect"}
+            pass
+        # Keep the first disconnect visible to a non-blocking poll, but allow
+        # cancellation if the app calls receive repeatedly after disconnect.
+        if disconnected:
+            await anyio.lowlevel.checkpoint()
+        disconnected = True
+        return {"type": "http.disconnect"}
 
     return receive
 
