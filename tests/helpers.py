@@ -144,6 +144,10 @@ class MemoryClientStream(anyio.abc.AsyncResource):
         del self._buffer[:max_bytes]
         return data
 
+    async def send_eof(self) -> None:
+        """Close the write side while keeping the read side open for the server's EOF."""
+        self._send_stream.close()
+
     async def aclose(self) -> None:
         self._send_stream.close()
         self._receive_stream.close()

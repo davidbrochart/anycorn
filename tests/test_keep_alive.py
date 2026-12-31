@@ -209,3 +209,25 @@ async def test_http1_does_not_recycle_once_terminated() -> None:
         # An empty read is how the closed connection reads: no second cycle was started
         with anyio.fail_after(5):
             assert await client_stream.receive_some(1024) == b""
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("after_response", [False, True])
+async def test_idle_peer_eof(*, after_response: bool) -> None:
+    """The server must close on peer EOF even if the idle timer never expires."""
+    release = anyio.Event()
+    release.set()
+    async with serve_in_memory(
+        gated_framework(release), _config(), context=ManualIdleTimeout()
+    ) as client_stream:
+        if after_response:
+            client = h11.Connection(h11.CLIENT)
+            await client_stream.send_all(client.send(REQUEST))
+            await client_stream.send_all(client.send(h11.EndOfMessage()))
+            assert (await _read_response(client, client_stream)).status_code == OK
+
+        # Let the initial or recycled connection become idle before half-closing it.
+        await anyio.wait_all_tasks_blocked()
+        await client_stream.send_eof()
+        with anyio.fail_after(2):
+            assert await client_stream.receive_some() == b""
