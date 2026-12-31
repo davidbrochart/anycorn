@@ -17,7 +17,13 @@ from anycorn.config import Config
 from anycorn.tcp_server import TCPServer
 from anycorn.worker_context import WorkerContext
 
-from .helpers import SANITY_BODY, MemorySocketStream, memory_socket_stream_pair, sanity_framework
+from .helpers import (
+    SANITY_BODY,
+    MemorySocketStream,
+    memory_socket_stream_pair,
+    sanity_framework,
+    serve_in_memory,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -25,7 +31,7 @@ if TYPE_CHECKING:
 
     from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 
-    from anycorn.typing import ASGIReceiveCallable, ASGISendCallable, Scope
+    from anycorn.typing import ASGIReceiveCallable, ASGIReceiveEvent, ASGISendCallable, Scope
 
 
 class _UnreachableOnCloseStream(MemorySocketStream):
@@ -152,3 +158,38 @@ async def test_unix_socket_scope(
             await server.run()
 
     assert addresses == [(protocol, (path, None), None)]
+
+
+@pytest.mark.anyio
+async def test_early_response_with_full_queue() -> None:
+    """An unread end marker must not block the response or the next keep-alive request."""
+    config = Config()
+    config.max_app_queue_size = 1
+    received: list[ASGIReceiveEvent] = []
+
+    async def app(_scope: Scope, receive: ASGIReceiveCallable, send: ASGISendCallable) -> None:
+        await send({"type": "http.response.start", "status": 204, "headers": []})
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+        received.extend([await receive(), await receive()])
+        with anyio.CancelScope() as scope:
+            scope.cancel()
+            await receive()
+        assert scope.cancelled_caught
+        finished.set()
+
+    async with serve_in_memory(app, config) as client:
+        with anyio.fail_after(3):
+            for _ in range(2):
+                finished = anyio.Event()
+                await client.send_all(b"GET / HTTP/1.1\r\nHost: anycorn\r\n\r\n")
+                assert (await client.receive_some()).startswith(b"HTTP/1.1 204 ")
+                await finished.wait()
+
+    assert (
+        received
+        == [
+            {"type": "http.request", "body": b"", "more_body": False},
+            {"type": "http.disconnect"},
+        ]
+        * 2
+    )
