@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 import anyio
 import anyio.abc
+import anyio.lowlevel
 import anyio.streams.tls
 
 from .events import Closed, Event, RawData, SendFile, Updated
@@ -122,6 +123,10 @@ class TCPServer:
     async def protocol_send(self, event: Event) -> None:
         """Forward a protocol event to the underlying stream."""
         if isinstance(event, RawData):
+            # h11 can finish a message without producing any more bytes.
+            if not event.data:
+                await anyio.lowlevel.checkpoint_if_cancelled()
+                return
             async with self.send_lock:
                 try:
                     with anyio.CancelScope(shield=True):
