@@ -142,6 +142,11 @@ async def test_http1_keep_alive_during() -> None:
         release.set()
 
         assert (await _read_response(client, client_stream)).status_code == OK
+        # A timeout racing an active request cannot disable expiry on the next idle cycle.
+        await anyio.wait_all_tasks_blocked()
+        context.expire()
+        with anyio.fail_after(2):
+            assert await client_stream.receive_some(1024) == b""
 
 
 @pytest.mark.anyio
@@ -231,3 +236,22 @@ async def test_idle_peer_eof(*, after_response: bool) -> None:
         await client_stream.send_eof()
         with anyio.fail_after(2):
             assert await client_stream.receive_some() == b""
+
+
+@pytest.mark.anyio
+async def test_idle_shutdown_after_reuse() -> None:
+    """An idle connection still observes worker shutdown after serving multiple requests."""
+    context = ManualIdleTimeout()
+    release = anyio.Event()
+    release.set()
+    async with serve_in_memory(gated_framework(release), _config(), context=context) as stream:
+        client = h11.Connection(h11.CLIENT)
+        for _ in range(2):
+            await stream.send_all(client.send(REQUEST))
+            await stream.send_all(client.send(h11.EndOfMessage()))
+            assert (await _read_response(client, stream)).status_code == OK
+            client.start_next_cycle()
+        await anyio.wait_all_tasks_blocked()
+        await context.terminated.set()
+        with anyio.fail_after(2):
+            assert await stream.receive_some(1024) == b""

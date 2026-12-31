@@ -19,13 +19,13 @@ from .sendfile import have_sendfile, read_file_chunks, sendfile
 from .task_group import TaskGroup
 from .typing import AppWrapper, ConnectionState, LifespanState
 from .utils import build_tls_extension, get_server_addr, parse_socket_addr
-from .worker_context import AnyioSingleTask, WorkerContext
 
 if TYPE_CHECKING:
     import socket as socket_module
     from collections.abc import Callable
 
     from .config import Config
+    from .worker_context import WorkerContext
 
 MAX_RECV = 2**16
 
@@ -51,10 +51,10 @@ class TCPServer:
         self.context = context
         self.protocol: ProtocolWrapper
         self.send_lock = anyio.Lock()
-        self.idle_task = AnyioSingleTask()
         self.state = state
         self.stream = stream
 
+        self._idle = True
         self._idle_handle: anyio.CancelScope | None = None
         # The raw socket to os.sendfile over, set once the connection is known to be
         # plaintext (a TLS stream encrypts in userspace, so it cannot be zero copy).
@@ -100,9 +100,11 @@ class TCPServer:
                     zero_copy_send=self._sendfile_socket is not None,
                 )
                 await self.protocol.initiate()
-                await self.idle_task.restart(self._task_group, self._idle_timeout)
+                self._start_idle_timer()
                 await self._read_data()
-                await self.idle_task.stop()
+                assert self._idle_handle is not None
+                self._idle_handle.cancel()
+                self._idle_handle = None
         except OSError:
             pass
         finally:
@@ -145,10 +147,23 @@ class TCPServer:
             await self._close()
             await self.protocol.handle(Closed())
         elif isinstance(event, Updated):
-            if event.idle:
-                await self.idle_task.restart(self._task_group, self._idle_timeout)
-            else:
-                await self.idle_task.stop()
+            self._update_idle_timer(event)
+
+    def _update_idle_timer(self, event: Updated) -> None:
+        """Disarm while busy, keeping the same shutdown waiter across requests."""
+        self._idle = event.idle
+        scope = self._idle_handle
+        if scope is None:
+            return
+        if not event.idle:
+            scope.deadline = inf
+        elif scope.cancel_called:
+            # A request can win the race with an expiring timer. A cancelled
+            # scope cannot be rearmed, so replace it on returning to idle.
+            self._start_idle_timer()
+        else:
+            timeout = self.config.keep_alive_timeout
+            scope.deadline = inf if timeout is None else self.context.time() + timeout
 
     async def _transmit_file(self, event: SendFile) -> None:
         """Send a file body, with a zero-copy os.sendfile where the socket allows it."""
@@ -202,12 +217,19 @@ class TCPServer:
             # task or propagate back into the app (https://github.com/pgjones/hypercorn/issues/361).
             await self.stream.aclose()
 
-    async def _idle_timeout(self) -> None:
-        with self.context.move_on_after(self.config.keep_alive_timeout):
+    def _start_idle_timer(self) -> None:
+        """Watch for shutdown once per connection and move the deadline between requests."""
+        self._idle_handle = self.context.move_on_after(self.config.keep_alive_timeout)
+        self._task_group.spawn(self._idle_timeout, self._idle_handle)
+
+    async def _idle_timeout(self, scope: anyio.CancelScope) -> None:
+        with scope:
             await self.context.terminated.wait()
 
-        with anyio.CancelScope(shield=True):
-            await self._initiate_server_close()
+        # EOF retires the scope. During shutdown the protocol drains active requests.
+        if self._idle and self._idle_handle is scope:
+            with anyio.CancelScope(shield=True):
+                await self._initiate_server_close()
 
     async def _initiate_server_close(self) -> None:
         await self.protocol.handle(Closed())
